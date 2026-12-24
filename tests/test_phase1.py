@@ -1,6 +1,5 @@
 """Phase 1 unit and smoke tests for ResQ (runs without a webcam)."""
 from dataclasses import dataclass
-import math
 import time
 
 import cv2
@@ -72,19 +71,15 @@ def test_safe_div_guards_zero_and_nonfinite():
 
 
 def test_feature_ratios_and_zero_division_guards():
-    # Degenerate collapsed eye -> returns 0.0 without ZeroDivisionError
     collapsed_eye = [(10.0, 10.0)] * 6
     assert ear(collapsed_eye) == 0.0
 
-    # Open eye
     open_eye = [(0.0, 0.0), (1.0, -1.5), (2.0, -1.5), (3.0, 0.0), (2.0, 1.5), (1.0, 1.5)]
     assert ear(open_eye) == pytest.approx(1.0)
 
-    # Degenerate mouth -> 0.0
     assert mar((5.0, 5.0), (5.0, 5.0), (5.0, 5.0), (5.0, 5.0)) == 0.0
     assert mar((0.0, -3.0), (0.0, 3.0), (-5.0, 0.0), (5.0, 0.0)) == pytest.approx(0.6)
 
-    # Degenerate cheeks -> neutral 0.5
     assert head_turn_ratio((10.0, 0.0), (10.0, 0.0), (10.0, 0.0)) == 0.5
     assert head_turn_ratio((50.0, 0.0), (20.0, 0.0), (80.0, 0.0)) == pytest.approx(0.5)
 
@@ -92,12 +87,10 @@ def test_feature_ratios_and_zero_division_guards():
 def test_extract_face_metrics_and_conditions():
     lms = _make_fake_landmarks(ear_offset=0.015, mouth_gap=0.02, nose_x=0.50)
     metrics = extract_face_metrics(lms, width=640, height=480)
-    # 640*0.10 = 64 px wide, vertical = 2 * 480*0.015 = 14.4 px -> EAR = (14.4+14.4)/(2*64) = 0.225
     assert 0.20 < metrics.ear < 0.30
     assert metrics.mar < 0.20
     assert metrics.turn_ratio == pytest.approx(0.5)
 
-    # Invalid dimensions guarded
     bad = extract_face_metrics(lms, width=0, height=480)
     assert bad == FaceMetrics(ear=0.0, mar=0.0, turn_ratio=0.5)
 
@@ -115,7 +108,6 @@ def test_hold_timer_requires_continuous_hold():
     assert timer.update(True, 10.0) is False
     assert timer.update(True, 11.4) is False
     assert timer.update(True, 11.5) is True
-    # Brief interruption resets hold
     assert timer.update(False, 11.6) is False
     assert timer.update(True, 12.0) is False
     assert timer.update(True, 13.4) is False
@@ -128,7 +120,6 @@ def test_calibrator_learns_thresholds_and_tolerates_blinks():
     assert cal.is_done(104.9) is False
     assert cal.is_done(105.0) is True
 
-    # 18 open-eye samples (~0.32) + 2 brief blinks (~0.10) with slightly off-center neutral turn (0.58)
     for _ in range(18):
         cal.add_sample(0.32, 0.58)
     for _ in range(2):
@@ -154,7 +145,6 @@ def test_calibrator_falls_back_to_defaults_on_insufficient_or_closed_samples():
     assert th_few.turn_min == DEFAULT_TURN_MIN
     assert th_few.turn_max == DEFAULT_TURN_MAX
 
-    # Eyes closed throughout calibration -> ear_min falls back to default
     cal2 = Calibrator(duration=5.0, min_samples=15)
     cal2.start(0.0)
     for _ in range(20):
@@ -169,11 +159,8 @@ def test_non_blocking_beep_does_not_freeze_and_respects_cooldown():
         t0 = time.perf_counter()
         assert beeper.trigger(now=10.0) is True
         elapsed = time.perf_counter() - t0
-        # Trigger must return near-instantly (<< 150ms beep duration)
         assert elapsed < 0.05
-        # Within cooldown window
         assert beeper.trigger(now=10.5) is False
-        # After cooldown window
         assert beeper.trigger(now=11.1) is True
 
     with NonBlockingBeep(enabled=False) as muted:
@@ -183,11 +170,8 @@ def test_non_blocking_beep_does_not_freeze_and_respects_cooldown():
 def test_fps_counter_handles_zero_dt_and_computes_fps():
     fps = FpsCounter(smoothing=0.5)
     assert fps.tick(1.0) == 0.0
-    # Zero delta must not raise ZeroDivisionError
     assert fps.tick(1.0) == 0.0
-    # 0.05s per frame = 20 FPS
     assert fps.tick(1.05) == pytest.approx(20.0)
-    # Next frame 0.025s = 40 FPS -> smoothed (0.5*20 + 0.5*40) = 30 FPS
     assert fps.tick(1.075) == pytest.approx(30.0)
 
 

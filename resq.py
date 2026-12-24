@@ -14,15 +14,21 @@ from core.config import (
     APP_NAME,
     APP_TAGLINE,
     CALIBRATION_DURATION_SEC,
+    DEFAULT_HEAD_DOWN_MARGIN,
+    DEFAULT_PHONE_INTERVAL,
+    DEFAULT_PHONE_MODEL_PATH,
+    DEFAULT_PHONE_SCORE_THRESHOLD,
     WINDOW_TITLE,
     Thresholds,
 )
 from core.features import (
     FaceMetrics,
+    HeadDownTracker,
     HoldTimer,
     evaluate_conditions,
     extract_face_metrics,
 )
+from core.phone import PhoneAlertTracker, PhoneDetection, PhoneDetector
 
 
 class FpsCounter:
@@ -83,6 +89,35 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Startup calibration duration in seconds (default: {CALIBRATION_DURATION_SEC}).",
     )
     parser.add_argument(
+        "--head-down-margin",
+        type=float,
+        default=DEFAULT_HEAD_DOWN_MARGIN,
+        help=f"Margin added above baseline head-down ratio (default: {DEFAULT_HEAD_DOWN_MARGIN}).",
+    )
+    parser.add_argument(
+        "--phone-interval",
+        type=int,
+        default=DEFAULT_PHONE_INTERVAL,
+        help=f"Run phone detector every N frames; 0 disables it (default: {DEFAULT_PHONE_INTERVAL}).",
+    )
+    parser.add_argument(
+        "--phone-score",
+        type=float,
+        default=DEFAULT_PHONE_SCORE_THRESHOLD,
+        help=f"Phone detection confidence threshold (default: {DEFAULT_PHONE_SCORE_THRESHOLD}).",
+    )
+    parser.add_argument(
+        "--phone-model",
+        type=str,
+        default=DEFAULT_PHONE_MODEL_PATH,
+        help=f"Path to EfficientDet TFLite model (default: {DEFAULT_PHONE_MODEL_PATH}).",
+    )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Show cell phone boxes/scores, head-down ratio/baseline/threshold, and debug metrics.",
+    )
+    parser.add_argument(
         "--no-audio",
         action="store_true",
         help="Disable audio beep alerts.",
@@ -107,7 +142,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def _draw_fps(cv2, frame, fps: float) -> None:
-    h, w = frame.shape[:2]
+    _h, w = frame.shape[:2]
     text = f"FPS: {fps:.1f}"
     text_x = max(10, w - 135)
     cv2.putText(frame, text, (text_x, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 0), 2)
@@ -120,7 +155,7 @@ def _draw_calibration_overlay(
     metrics: FaceMetrics | None,
     now: float,
 ) -> None:
-    h, w = frame.shape[:2]
+    _h, w = frame.shape[:2]
     rem = calibrator.remaining(now)
     progress = calibrator.progress(now)
 
@@ -134,7 +169,10 @@ def _draw_calibration_overlay(
         2,
     )
     if metrics is not None:
-        status = f"EAR {metrics.ear:.2f}  TURN {metrics.turn_ratio:.2f}  samples={len(calibrator.ear_samples)}"
+        status = (
+            f"EAR {metrics.ear:.2f}  TURN {metrics.turn_ratio:.2f}  "
+            f"HD {metrics.head_down_ratio:.2f}  samples={len(calibrator.ear_samples)}"
+        )
         color = (255, 255, 0)
     else:
         status = "Face not detected - center face in camera"
@@ -153,15 +191,24 @@ def _draw_monitoring_overlay(
     frame,
     metrics: FaceMetrics | None,
     thresholds: Thresholds,
+    head_down_tracker: HeadDownTracker,
+    phone_det: PhoneDetection,
+    phone_tracker: PhoneAlertTracker,
+    phone_score_threshold: float,
     alerts: list[str],
+    debug: bool = False,
 ) -> None:
     mode = "CAL" if thresholds.calibrated else "DEF"
     if metrics is not None:
-        info = f"[{mode}] EAR {metrics.ear:.2f} (<{thresholds.ear_min:.2f})  MAR {metrics.mar:.2f}  TURN {metrics.turn_ratio:.2f}"
+        info = (
+            f"[{mode}] EAR {metrics.ear:.2f} (<{thresholds.ear_min:.2f})  "
+            f"MAR {metrics.mar:.2f}  TURN {metrics.turn_ratio:.2f}"
+        )
     else:
         info = f"[{mode}] FACE NOT DETECTED"
 
     cv2.putText(frame, info, (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 2)
+
     for idx, alert_name in enumerate(alerts):
         cv2.putText(
             frame,
@@ -173,19 +220,67 @@ def _draw_monitoring_overlay(
             2,
         )
 
+    if debug:
+        for box in phone_det.boxes:
+            x1, y1, x2, y2 = box.bbox
+            cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 140, 255), 2)
+            cv2.putText(
+                frame,
+                f"cell phone {box.score:.2f}",
+                (x1, max(20, y1 - 8)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.55,
+                (0, 140, 255),
+                2,
+            )
+
+        h, _w = frame.shape[:2]
+        ear_cur = f"{metrics.ear:.3f}" if metrics is not None else "N/A"
+        ear_base = (
+            f"{thresholds.baseline_ear:.3f}"
+            if thresholds.baseline_ear is not None
+            else "N/A"
+        )
+        ear_closed = bool(metrics is not None and metrics.ear < thresholds.ear_min)
+        dbg_ear = (
+            f"DBG EAR: cur={ear_cur} base={ear_base} thr={thresholds.ear_min:.3f} "
+            f"closed={ear_closed}"
+        )
+        hd_cur = f"{metrics.head_down_ratio:.3f}" if metrics is not None else "N/A"
+        hd_sm = (
+            f"{head_down_tracker.smoothed_ratio:.3f}"
+            if head_down_tracker.smoothed_ratio is not None
+            else "N/A"
+        )
+        dbg_hd = (
+            f"DBG HD: cur={hd_cur} sm={hd_sm} base={thresholds.head_down_baseline:.3f} "
+            f"thr={thresholds.head_down_max:.3f} (margin=+{thresholds.head_down_margin:.2f})"
+        )
+        dbg_phone = (
+            f"DBG PHONE: thr={phone_score_threshold:.2f} boxes={len(phone_det.boxes)} "
+            f"top={phone_det.score:.2f} recent={phone_tracker.recent_ratio * 100:.0f}% "
+            f"alert={phone_tracker.is_active}"
+        )
+        cv2.putText(frame, dbg_ear, (10, max(24, h - 58)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (220, 240, 255), 1)
+        cv2.putText(frame, dbg_hd, (10, max(24, h - 36)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (220, 240, 255), 1)
+        cv2.putText(frame, dbg_phone, (10, max(24, h - 14)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (220, 240, 255), 1)
+
 
 def _print_threshold_summary(thresholds: Thresholds) -> None:
     if thresholds.calibrated:
         print(
             f"[{APP_NAME}] Calibrated ({thresholds.sample_count} samples): "
             f"EAR_MIN={thresholds.ear_min:.3f}, "
-            f"TURN=[{thresholds.turn_min:.3f}, {thresholds.turn_max:.3f}]"
+            f"TURN=[{thresholds.turn_min:.3f}, {thresholds.turn_max:.3f}], "
+            f"HEAD_DOWN_MAX={thresholds.head_down_max:.3f} "
+            f"(base={thresholds.head_down_baseline:.3f}+{thresholds.head_down_margin:.2f})"
         )
     else:
         print(
             f"[{APP_NAME}] Using default thresholds ({thresholds.sample_count} samples): "
             f"EAR_MIN={thresholds.ear_min:.3f}, "
-            f"TURN=[{thresholds.turn_min:.3f}, {thresholds.turn_max:.3f}]"
+            f"TURN=[{thresholds.turn_min:.3f}, {thresholds.turn_max:.3f}], "
+            f"HEAD_DOWN_MAX={thresholds.head_down_max:.3f}"
         )
 
 
@@ -202,12 +297,24 @@ def run(args: argparse.Namespace) -> int:
         return 1
 
     face_mesh = mp.solutions.face_mesh.FaceMesh(max_num_faces=1, refine_landmarks=True)
+    phone_detector = PhoneDetector(
+        model_path=args.phone_model,
+        score_threshold=args.phone_score,
+        every_n_frames=args.phone_interval,
+        enabled=args.phone_interval > 0,
+        async_mode=True,
+    )
+    phone_tracker = PhoneAlertTracker()
+    head_down_tracker = HeadDownTracker()
     beeper = NonBlockingBeep(enabled=not args.no_audio)
     fps_counter = FpsCounter()
 
     calibrating = not args.no_calibrate and args.calibration_sec > 0.0
-    calibrator = Calibrator(duration=args.calibration_sec)
-    thresholds = Thresholds.defaults()
+    calibrator = Calibrator(
+        duration=args.calibration_sec,
+        head_down_margin=args.head_down_margin,
+    )
+    thresholds = Thresholds.defaults(head_down_margin=args.head_down_margin)
     timers = {name: HoldTimer(hold) for name, hold in thresholds.hold_times.items()}
 
     if calibrating:
@@ -225,6 +332,7 @@ def run(args: argparse.Namespace) -> int:
             ok, frame = cam.read()
             if not ok or frame is None:
                 break
+            frame_index = frame_count
             frame_count += 1
 
             now = time.monotonic()
@@ -244,16 +352,42 @@ def run(args: argparse.Namespace) -> int:
 
             if calibrating:
                 if metrics is not None:
-                    calibrator.add_sample(metrics.ear, metrics.turn_ratio)
+                    calibrator.add_sample(
+                        metrics.ear,
+                        metrics.turn_ratio,
+                        metrics.head_down_ratio,
+                    )
                 _draw_calibration_overlay(cv2, frame, calibrator, metrics, now)
                 if calibrator.is_done(now):
                     thresholds = calibrator.finalize()
                     calibrating = False
                     _print_threshold_summary(thresholds)
             else:
+                phone_det = phone_detector.detect(rgb, frame_index)
+                phone_alert = phone_tracker.update(phone_det, now)
+
                 state = evaluate_conditions(metrics, thresholds)
                 alerts = [name for name, timer in timers.items() if timer.update(state[name], now)]
-                _draw_monitoring_overlay(cv2, frame, metrics, thresholds, alerts)
+
+                hd_val = metrics.head_down_ratio if metrics is not None else None
+                if head_down_tracker.update(hd_val, thresholds.head_down_max, now):
+                    alerts.append("HEAD DOWN")
+
+                if phone_alert:
+                    alerts.append("PHONE USE")
+
+                _draw_monitoring_overlay(
+                    cv2,
+                    frame,
+                    metrics,
+                    thresholds,
+                    head_down_tracker,
+                    phone_det,
+                    phone_tracker,
+                    args.phone_score,
+                    alerts,
+                    debug=args.debug,
+                )
                 if alerts:
                     beeper.trigger(now)
 
@@ -266,6 +400,7 @@ def run(args: argparse.Namespace) -> int:
     finally:
         cam.release()
         face_mesh.close()
+        phone_detector.close()
         beeper.close()
         if not args.no_display:
             cv2.destroyAllWindows()
