@@ -1,4 +1,6 @@
-# KAAPAN 2.0 - Driver drowsiness and distraction alerts
+# ResQ - Detect. Alert. Protect.
+
+Driver drowsiness and distraction detection (RESQ'26 Crisis to Creation, Problem Statement 05).
 
 ## 1. Theme and problem
 Safer Speeds on Rural Roads and Highways. Drowsy or distracted drivers may react too late to hazards.
@@ -6,25 +8,27 @@ Safer Speeds on Rural Roads and Highways. Drowsy or distracted drivers may react
 ## 2. Solution overview
 A driver-facing camera warns the driver. Intended users: car, bus and truck drivers and fleet operators.
 
-## 3. How it works
-Webcam -> OpenCV -> MediaPipe Face Mesh -> eye ratio, mouth ratio, head turn -> time thresholds -> on-screen and audio alert.
+## 3. How it works (Phase 1)
+Webcam -> OpenCV -> MediaPipe Face Mesh -> 5-second startup calibration -> eye ratio (EAR), mouth ratio (MAR), head turn ratio -> hold timers -> on-screen notice + non-blocking audio alert + live FPS.
 
-## 4. Setup and run (Python 3.9-3.12)
+## 4. Setup and run (Python 3.11)
     pip install -r requirements.txt
-    python kaapan.py
-Press q to quit.
+    python resq.py
+Press `q` to quit.
+
+Optional flags:
+- `--no-calibrate` to skip the 5-second startup calibration and use defaults
+- `--no-audio` to disable beep alerts
+- `--camera 0` to choose a webcam index
+- `--video path/to/clip.mp4` to run on a recorded clip
 
 ## 5. Data and components
-No dataset or trained model of our own; uses the pre-trained MediaPipe Face Mesh. Needs a laptop and webcam.
+No dataset or trained model of our own; uses pre-trained MediaPipe Face Mesh. Needs a laptop and webcam.
 Credits: MediaPipe (Apache 2.0), OpenCV (Apache 2.0).
 
 ## 6. Results and limits
-No accuracy testing or road trials yet. Thresholds need calibration. Low light, eyewear and camera angle are expected failure cases.
-Not built: phone detection, gaze tracking, rear LED, nearby-driver alerts, ESP32/GPS.
-Do not test while driving.
+No accuracy testing or road trials yet. Low light, eyewear and camera angle are expected failure cases.
+Do not test while driving; all testing must be seated or in a parked vehicle.
 
-## 7. Demo and pitch
-Submitted through the Unstop form.
-
-## 8. Team
+## 7. Team
 Team Winter, Sri Sairam Engineering College, Chennai: Kartik S, Vignesh M, Masthan S.

@@ -1,0 +1,13 @@
+# Python & test caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# Local runtime outputs and datasets (kept out of git)
+data/
+logs/
+eval/clips/
